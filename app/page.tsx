@@ -1,6 +1,6 @@
 "use client";
 
-import { ChangeEvent, DragEvent, useMemo, useRef, useState } from "react";
+import { ChangeEvent, DragEvent, useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 
 type RawRow = Record<string, unknown>;
@@ -17,8 +17,33 @@ type InventoryRow = {
   raw: RawRow;
 };
 
+type AutomationResult = {
+  id: number;
+  status: "success" | "error" | "pending";
+  message: string;
+  product: string;
+  option: string;
+  currentStock?: number;
+  newStock?: number;
+  selectedProduct?: string;
+};
+
+type CompanionState = {
+  ok: boolean;
+  session: "disconnected" | "login_required" | "ready";
+  job: {
+    state: "idle" | "running" | "complete" | "failed";
+    total: number;
+    processed: number;
+    currentProduct: string;
+    results: AutomationResult[];
+    message: string;
+  };
+};
+
 const requiredColumns = ["상품명", "수량"];
 const adminUrl = "https://pastelclay.com/admin/goods/catalog";
+const companionUrl = "http://127.0.0.1:8765";
 
 function cleanText(value: unknown) {
   return String(value ?? "")
@@ -118,6 +143,34 @@ export default function Home() {
   const [dragging, setDragging] = useState(false);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [companion, setCompanion] = useState<CompanionState | null>(null);
+  const [connectionBusy, setConnectionBusy] = useState(false);
+  const [automationError, setAutomationError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+
+    async function refreshCompanion() {
+      try {
+        const response = await fetch(`${companionUrl}/status`, { cache: "no-store" });
+        if (!response.ok) throw new Error();
+        const next = (await response.json()) as CompanionState;
+        if (active) {
+          setCompanion(next);
+          setAutomationError("");
+        }
+      } catch {
+        if (active) setCompanion(null);
+      }
+    }
+
+    void refreshCompanion();
+    const interval = window.setInterval(refreshCompanion, 1500);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, []);
 
   const summary = useMemo(() => {
     const ready = rows.filter((row) => row.status === "ready").length;
@@ -139,6 +192,58 @@ export default function Home() {
       return matchesStatus && matchesQuery;
     });
   }, [query, rows, statusFilter]);
+
+  const automationResults = useMemo(
+    () => new Map((companion?.job.results ?? []).map((result) => [result.id, result])),
+    [companion],
+  );
+
+  async function companionRequest(path: string, body: Record<string, unknown> = {}) {
+    setConnectionBusy(true);
+    setAutomationError("");
+    try {
+      const response = await fetch(`${companionUrl}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.message || "연결 프로그램 요청에 실패했습니다.");
+      setCompanion(payload as CompanionState);
+      return payload;
+    } catch (requestError) {
+      const message =
+        requestError instanceof Error
+          ? requestError.message
+          : "연결 프로그램을 확인하지 못했습니다.";
+      setAutomationError(message);
+      return null;
+    } finally {
+      setConnectionBusy(false);
+    }
+  }
+
+  async function startAutomation() {
+    if (summary.errors || summary.warnings) {
+      setAutomationError("오류와 중복 항목을 모두 해결한 후 실행해 주세요.");
+      return;
+    }
+    const confirmed = window.confirm(
+      `${summary.products}개 상품, ${rows.length}개 행의 실제 재고를 변경합니다.\n\n` +
+        "이 작업은 퍼스트몰에 바로 저장됩니다. 계속하시겠습니까?",
+    );
+    if (!confirmed) return;
+
+    await companionRequest("/jobs/start", {
+      confirmed: true,
+      rows: rows.map((row) => ({
+        id: row.id,
+        cleanProduct: row.cleanProduct,
+        cleanOption: row.cleanOption,
+        quantity: row.quantity,
+      })),
+    });
+  }
 
   async function loadFile(file?: File) {
     if (!file) return;
@@ -195,15 +300,19 @@ export default function Home() {
   function downloadReviewedFile() {
     const outputRows = rows.map((row) => ({
       ...row.raw,
-      기존값: "",
-      수정값: "",
-      처리결과:
-        row.status === "error"
+      기존값: automationResults.get(row.id)?.currentStock ?? "",
+      수정값: automationResults.get(row.id)?.newStock ?? "",
+      처리결과: automationResults.get(row.id)
+        ? automationResults.get(row.id)?.status === "success"
+          ? "성공"
+          : `오류: ${automationResults.get(row.id)?.message}`
+        : row.status === "error"
           ? `검토 오류: ${row.message}`
           : row.status === "warning"
             ? `확인 필요: ${row.message}`
             : "검토 완료 · 실행 전",
-      작업선택_상품명: row.cleanProduct,
+      작업선택_상품명:
+        automationResults.get(row.id)?.selectedProduct ?? row.cleanProduct,
       정제_옵션명: row.cleanOption,
     }));
     const sheet = XLSX.utils.json_to_sheet(outputRows);
@@ -256,6 +365,7 @@ export default function Home() {
           <span>엑셀 자동 검증</span>
           <span>상품명 정제</span>
           <span>변경 계획 미리보기</span>
+          <span>퍼스트몰 자동 반영</span>
         </div>
       </section>
 
@@ -351,8 +461,8 @@ export default function Home() {
             >
               검토 결과 내려받기
             </button>
-            <a className="primary-button" href={adminUrl} target="_blank" rel="noreferrer">
-              퍼스트몰에서 작업 계속하기
+            <a className="secondary-button link-button" href="#automation">
+              자동 반영 준비하기
             </a>
           </div>
         </div>
@@ -435,14 +545,37 @@ export default function Home() {
                       {formatSigned(row.quantity)}
                     </td>
                     <td>
-                      <span className={`status-pill ${row.status}`}>
-                        {row.status === "ready"
-                          ? "검토 완료"
-                          : row.status === "warning"
-                            ? "확인 필요"
-                            : "오류"}
+                      <span
+                        className={`status-pill ${
+                          automationResults.get(row.id)?.status === "success"
+                            ? "success"
+                            : automationResults.get(row.id)?.status === "error"
+                              ? "error"
+                              : row.status
+                        }`}
+                      >
+                        {automationResults.get(row.id)?.status === "success"
+                          ? "반영 완료"
+                          : automationResults.get(row.id)?.status === "error"
+                            ? "반영 오류"
+                            : row.status === "ready"
+                              ? "검토 완료"
+                              : row.status === "warning"
+                                ? "확인 필요"
+                                : "오류"}
                       </span>
-                      {row.status !== "ready" && <small className="row-message">{row.message}</small>}
+                      {automationResults.get(row.id) ? (
+                        <small className="row-message">
+                          {automationResults.get(row.id)?.currentStock !== undefined
+                            ? `${automationResults.get(row.id)?.currentStock} → ${automationResults.get(row.id)?.newStock} · `
+                            : ""}
+                          {automationResults.get(row.id)?.message}
+                        </small>
+                      ) : (
+                        row.status !== "ready" && (
+                          <small className="row-message">{row.message}</small>
+                        )
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -455,21 +588,154 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="connection-note" id="guide">
-        <div className="lock-icon" aria-hidden="true">
-          <span>●</span>
+      <section className="automation-card" id="automation">
+        <div className="automation-heading">
+          <div>
+            <span className="step-label">STEP 03</span>
+            <h2>퍼스트몰에 실제 반영하세요</h2>
+            <p>
+              연결 프로그램이 전용 Chrome 창을 열고 상품 검색부터 재고 저장까지 직접 처리합니다.
+              로그인 정보는 웹사이트로 전달되지 않습니다.
+            </p>
+          </div>
+          <span
+            className={`connection-badge ${
+              companion?.session === "ready"
+                ? "connected"
+                : companion
+                  ? "waiting"
+                  : "offline"
+            }`}
+          >
+            <i />
+            {companion?.session === "ready"
+              ? "로그인 연결됨"
+              : companion
+                ? "로그인 확인 필요"
+                : "연결 프로그램 꺼짐"}
+          </span>
         </div>
+
+        <div className="automation-steps">
+          <article className={companion ? "done" : "current"}>
+            <span>1</span>
+            <div>
+              <strong>연결 프로그램 켜기</strong>
+              <p>P1 폴더의 start-automation.command를 더블클릭합니다.</p>
+            </div>
+          </article>
+          <article className={companion?.session === "ready" ? "done" : companion ? "current" : ""}>
+            <span>2</span>
+            <div>
+              <strong>Chrome 로그인</strong>
+              <p>전용 Chrome 창에서 퍼스트몰 로그인을 완료합니다.</p>
+            </div>
+          </article>
+          <article className={companion?.job.state === "complete" ? "done" : ""}>
+            <span>3</span>
+            <div>
+              <strong>실제 재고 반영</strong>
+              <p>최종 확인 후 상품별 재고와 판매 상태를 저장합니다.</p>
+            </div>
+          </article>
+        </div>
+
+        <div className="automation-controls">
+          {!companion ? (
+            <div className="offline-help">
+              <strong>연결 프로그램이 아직 실행되지 않았습니다.</strong>
+              <p>
+                Finder에서 P1 폴더를 열고 <b>start-automation.command</b>를 더블클릭해 주세요.
+              </p>
+            </div>
+          ) : companion.session !== "ready" ? (
+            <>
+              <button
+                className="secondary-button"
+                type="button"
+                disabled={connectionBusy}
+                onClick={() => companionRequest("/session/start")}
+              >
+                전용 Chrome 열기
+              </button>
+              <button
+                className="primary-action"
+                type="button"
+                disabled={connectionBusy}
+                onClick={() => companionRequest("/session/verify")}
+              >
+                로그인 완료 확인
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="ready-message">
+                <strong>자동 반영 준비가 완료되었습니다.</strong>
+                <p>
+                  {summary.errors || summary.warnings
+                    ? "표시된 오류와 중복을 먼저 해결해 주세요."
+                    : `${summary.products}개 상품, ${rows.length}개 행을 실제로 변경할 수 있습니다.`}
+                </p>
+              </div>
+              <button
+                className="execute-button"
+                type="button"
+                disabled={
+                  connectionBusy ||
+                  !rows.length ||
+                  Boolean(summary.errors || summary.warnings) ||
+                  companion.job.state === "running"
+                }
+                onClick={startAutomation}
+              >
+                {companion.job.state === "running" ? "재고 변경 중…" : "실제 재고 변경 시작"}
+              </button>
+            </>
+          )}
+        </div>
+
+        {companion && companion.job.state !== "idle" && (
+          <div className={`job-progress ${companion.job.state}`}>
+            <div>
+              <strong>{companion.job.message}</strong>
+              {companion.job.currentProduct && <span>{companion.job.currentProduct}</span>}
+            </div>
+            <div className="progress-track" aria-label="작업 진행률">
+              <i
+                style={{
+                  width: `${
+                    companion.job.total
+                      ? Math.round((companion.job.processed / companion.job.total) * 100)
+                      : 2
+                  }%`,
+                }}
+              />
+            </div>
+            <small>
+              {companion.job.processed} / {companion.job.total}행
+            </small>
+          </div>
+        )}
+
+        {automationError && (
+          <div className="automation-error" role="alert">
+            {automationError}
+          </div>
+        )}
+      </section>
+
+      <section className="connection-note" id="guide">
+        <div className="lock-icon" aria-hidden="true"><span>●</span></div>
         <div>
-          <span className="step-label">퍼스트몰 연결 안내</span>
-          <h2>지금 버전은 실행 전 검토에 집중합니다</h2>
+          <span className="step-label">안전 원칙</span>
+          <h2>로그인은 사람이, 반복 작업은 연결 프로그램이</h2>
           <p>
-            웹 보안상 이 페이지가 로그인된 퍼스트몰 관리자 화면을 직접 조작할 수는 없습니다.
-            실제 자동 반영을 위해서는 퍼스트몰 공식 API 또는 회사 컴퓨터에서 실행되는 전용
-            연결 프로그램이 한 번 더 필요합니다.
+            비밀번호는 StockFlow가 수집하지 않습니다. 사용자가 직접 로그인한 뒤에만 자동화가
+            시작되며, 오류나 중복이 있는 파일은 실행 버튼이 잠깁니다.
           </p>
         </div>
         <a href={adminUrl} target="_blank" rel="noreferrer">
-          관리자 페이지 열기 <span aria-hidden="true">↗</span>
+          관리자 페이지 <span aria-hidden="true">↗</span>
         </a>
       </section>
 

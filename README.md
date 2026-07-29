@@ -1,98 +1,56 @@
-# vinext-starter
+# StockFlow 재고 변경 작업실
 
-A clean full-stack starter running on
-[vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and
-Drizzle support.
+엑셀의 `상품명`, `옵션`, `수량`을 검사하고 퍼스트몰 관리자 화면에 실제 재고를
+반영하는 내부용 웹 도구입니다.
 
-## Prerequisites
+## 평소 사용하는 방법
 
-- Node.js `>=22.13.0`
+1. `start-automation.command` 파일을 더블클릭합니다.
+2. StockFlow가 Chrome에서 자동으로 열립니다.
+3. 재고 엑셀을 올리고 오류 및 중복 여부를 확인합니다.
+4. 화면 하단의 `전용 Chrome 열기`를 누릅니다.
+5. 전용 Chrome 창에서 퍼스트몰에 직접 로그인합니다.
+6. StockFlow로 돌아와 `로그인 완료 확인`을 누릅니다.
+7. 작업 건수를 확인하고 `실제 재고 변경 시작`을 누릅니다.
+8. 완료 후 `검토 결과 내려받기`를 눌러 결과 엑셀을 보관합니다.
 
-## Quick Start
+`수량`은 최종 재고가 아니라 증감량입니다. 현재 재고가 10일 때 수량이 `-3`이면
+최종 재고는 7이 됩니다. 계산 결과가 음수이면 0으로 저장합니다.
+
+## 처음 개발 환경을 실행할 때
+
+Node.js 22 이상이 필요합니다.
 
 ```bash
 npm install
-npm run dev
+npm run dev -- --host 127.0.0.1 --port 3000
+```
+
+웹앱 확인:
+
+```bash
 npm run build
 ```
 
-This starter does not use `wrangler.jsonc`.
+## 안전장치
 
-## Included Shape
+- 로그인 아이디와 비밀번호를 웹앱에서 수집하지 않습니다.
+- 연결 프로그램은 이 컴퓨터의 `127.0.0.1:8765`에서만 열립니다.
+- 허용된 StockFlow 주소 외의 웹사이트는 연결 프로그램을 호출할 수 없습니다.
+- 상품명과 옵션명은 정제 후 정확히 하나가 일치할 때만 처리합니다.
+- 중복 또는 입력 오류가 있으면 실제 실행 버튼이 잠깁니다.
+- 실행 직전 실제 변경 건수를 다시 확인합니다.
+- 옵션 상품의 전체 옵션 재고 합계를 기준으로 판매 상태를 정합니다.
 
-- edit site code under `app/`
-- `.openai/hosting.json` declares optional Sites D1 and R2 bindings
-- `vite.config.ts` simulates declared bindings for local development
-- `db/schema.ts` starts intentionally empty
-- `examples/d1/` contains an optional D1 example surface
-- `drizzle.config.ts` supports local migration generation when needed
+## 주요 파일
 
-## Workspace Auth Headers
+- `app/page.tsx`: 엑셀 검토 화면과 자동화 조작
+- `app/globals.css`: 화면 디자인
+- `automation/server.py`: Selenium 기반 퍼스트몰 자동화
+- `automation/requirements.txt`: 파이썬 연결 프로그램 의존성
+- `start-automation.command`: 연결 프로그램 더블클릭 실행 파일
 
-OpenAI workspace sites can read the current user's email from
-`oai-authenticated-user-email`.
+## 주의
 
-SIWC-authenticated workspace sites may also receive
-`oai-authenticated-user-full-name` when the user's SIWC profile has a non-empty
-`name` claim. The full-name value is percent-encoded UTF-8 and is accompanied by
-`oai-authenticated-user-full-name-encoding: percent-encoded-utf-8`.
-
-Treat the full name as optional and fall back to email when it is absent:
-
-```tsx
-import { headers } from "next/headers";
-
-export default async function Home() {
-  const requestHeaders = await headers();
-  const email = requestHeaders.get("oai-authenticated-user-email");
-  const encodedFullName = requestHeaders.get("oai-authenticated-user-full-name");
-  const fullName =
-    encodedFullName &&
-    requestHeaders.get("oai-authenticated-user-full-name-encoding") ===
-      "percent-encoded-utf-8"
-      ? decodeURIComponent(encodedFullName)
-      : null;
-
-  const displayName = fullName ?? email;
-  // ...
-}
-```
-
-## Optional Dispatch-Owned ChatGPT Sign-In
-
-Import the ready-to-use helpers from `app/chatgpt-auth.ts` when the site needs
-optional or required ChatGPT sign-in:
-
-- Use `getChatGPTUser()` for optional signed-in UI.
-- Use `requireChatGPTUser(returnTo)` for server-rendered pages that should send
-  anonymous visitors through Sign in with ChatGPT.
-- Use `chatGPTSignInPath(returnTo)` and `chatGPTSignOutPath(returnTo)` for
-  browser links or actions.
-- Pass a same-origin relative `returnTo` path for the destination after sign-in
-  or sign-out. The helper validates and safely encodes it.
-- Mark protected pages with `export const dynamic = "force-dynamic"` because
-  they depend on per-request identity headers.
-
-Dispatch owns `/signin-with-chatgpt`, `/signout-with-chatgpt`, `/callback`, the
-OAuth cookies, and identity header injection. Do not implement app routes for
-those reserved paths. Routes that do not import and call the helper remain
-anonymous-compatible.
-
-SIWC establishes identity only; it does not prove workspace membership. Use the
-Sites hosting platform's access policy controls for workspace-wide restrictions,
-or enforce explicit server-side membership or allowlist checks.
-
-Use SIWC for account pages, user-specific dashboards, saved records, and write
-actions tied to the current ChatGPT user. Leave public content anonymous.
-
-## Useful Commands
-
-- `npm run dev`: start local development
-- `npm run build`: verify the vinext build output
-- `npm test`: build the starter and verify its rendered loading skeleton
-- `npm run db:generate`: generate Drizzle migrations after schema changes
-
-## Learn More
-
-- [vinext Documentation](https://github.com/cloudflare/vinext)
-- [Drizzle D1 Guide](https://orm.drizzle.team/docs/get-started/d1-new)
+퍼스트몰 관리자 화면의 HTML 구조가 변경되면 자동화 선택자를 조정해야 할 수
+있습니다. 처음에는 소량의 테스트 상품으로 확인한 후 실제 대량 작업에 사용하세요.
